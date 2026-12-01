@@ -8,6 +8,9 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
@@ -20,11 +23,14 @@ import com.airplay.android.server.AirPlayServer;
 import com.airplay.android.dlna.DlnaController;
 import com.airplay.android.dlna.DlnaRenderer;
 import com.github.serezhka.jap2lib.AirPlay;
+import com.github.serezhka.jap2lib.AirPlayBonjour;
 
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -49,9 +55,11 @@ public class AirPlayService extends Service {
      * would otherwise start a new instance while the old one is still tearing the server down,
      * and the new start would be dropped as a duplicate.
      */
+    private static final String ACTION_REFRESH = "com.airplay.android.action.REFRESH";
+
     private static final ExecutorService LIFECYCLE = Executors.newSingleThreadExecutor();
-    private static AirPlayServer sServer;
-    private static DlnaRenderer sDlnaRenderer;
+    private static volatile AirPlayServer sServer;
+    private static volatile DlnaRenderer sDlnaRenderer;
     /** Application context captured at onCreate for background UI launches and callbacks. */
     private static Context sAppContext;
 
@@ -67,6 +75,20 @@ public class AirPlayService extends Service {
      */
     public static void start(Context ctx) {
         Intent intent = new Intent(ctx, AirPlayService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ctx.startForegroundService(intent);
+        } else {
+            ctx.startService(intent);
+        }
+    }
+
+    /**
+     * Ensures the receiver is running and visible on the current network: starts it if down,
+     * rebinds if the LAN IP changed since boot, or re-announces mDNS if already on the right IP.
+     */
+    public static void refresh(Context ctx) {
+        Intent intent = new Intent(ctx, AirPlayService.class);
+        intent.setAction(ACTION_REFRESH);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ctx.startForegroundService(intent);
         } else {
@@ -130,23 +152,33 @@ public class AirPlayService extends Service {
     private WifiManager.MulticastLock multicastLock;
     private WifiManager.WifiLock wifiLock;
     private PowerManager.WakeLock wakeLock;
+    private ConnectivityManager.NetworkCallback networkCallback;
 
     @Override
     public void onCreate() {
         super.onCreate();
         sAppContext = getApplicationContext();
         createNotificationChannel();
+        registerNetworkCallback();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String serverName = resolveServiceName(this);
         String deviceId = resolveDeviceId(this);
-        startForeground(NOTIFICATION_ID, buildNotification(serverName + " · starting"));
+        boolean refresh = intent != null && ACTION_REFRESH.equals(intent.getAction());
+        startForeground(NOTIFICATION_ID, buildNotification(
+                serverName + (sServer != null ? " · ready" : " · starting")));
 
         acquireLocks();
         DlnaController.get().setHostContext(this);
-        LIFECYCLE.submit(() -> startServer(serverName, deviceId));
+        LIFECYCLE.submit(() -> {
+            if (refresh && sServer != null) {
+                reannounceOrRestart(serverName, deviceId);
+            } else {
+                startServer(serverName, deviceId);
+            }
+        });
         // Stick around: the system restarts the receiver if it kills the process for memory
         return START_STICKY;
     }
@@ -160,6 +192,11 @@ public class AirPlayService extends Service {
      * leave it empty usually still carry the Bluetooth name, and the model is the last resort.
      */
     static String resolveServiceName(Context context) {
+        return resolveBaseName(context) + " " + context.getString(R.string.airplay_name_suffix);
+    }
+
+    /** The device's own name without any protocol suffix, used to build the DLNA friendly name. */
+    static String resolveBaseName(Context context) {
         String deviceName = Settings.Global.getString(
                 context.getContentResolver(), Settings.Global.DEVICE_NAME);
         if (TextUtils.isEmpty(deviceName)) {
@@ -171,7 +208,7 @@ public class AirPlayService extends Service {
         if (TextUtils.isEmpty(deviceName)) {
             deviceName = context.getString(R.string.airplay_fallback_name);
         }
-        return deviceName.trim() + " " + context.getString(R.string.airplay_name_suffix);
+        return deviceName.trim();
     }
 
     /**
@@ -200,6 +237,77 @@ public class AirPlayService extends Service {
     }
 
     /** Runs on {@link #LIFECYCLE}. */
+    private void reannounceOrRestart(String serverName, String deviceId) {
+        AirPlayServer current = sServer;
+        if (current == null) {
+            startServer(serverName, deviceId);
+            return;
+        }
+        try {
+            InetAddress currentLan = AirPlayBonjour.primaryAddress();
+            if (!Objects.equals(currentLan, current.getBoundAddress())) {
+                Log.i(TAG, "LAN address changed (" + current.getBoundAddress()
+                        + " -> " + currentLan + "), restarting receiver");
+                stopServer();
+                startServer(serverName, deviceId);
+            } else {
+                current.reannounce();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to check LAN address on refresh, re-announcing anyway", e);
+            current.reannounce();
+        }
+    }
+
+    private void registerNetworkCallback() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return;
+        ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                onNetworkChanged();
+            }
+
+            @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+                onNetworkChanged();
+            }
+        };
+        try {
+            cm.registerDefaultNetworkCallback(cb);
+            networkCallback = cb;
+        } catch (Exception e) {
+            Log.w(TAG, "Could not register network callback", e);
+        }
+    }
+
+    private void unregisterNetworkCallback() {
+        if (networkCallback == null) return;
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm != null) {
+            try {
+                cm.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+        }
+        networkCallback = null;
+    }
+
+    private void onNetworkChanged() {
+        if (userStopped) return;
+        String serverName = resolveServiceName(this);
+        String deviceId = resolveDeviceId(this);
+        LIFECYCLE.submit(() -> {
+            if (userStopped) return;
+            if (sServer == null) {
+                startServer(serverName, deviceId);
+            } else {
+                reannounceOrRestart(serverName, deviceId);
+            }
+        });
+    }
+
+    /** Runs on {@link #LIFECYCLE}. */
     private void startServer(String serverName, String deviceId) {
         if (sServer != null) {
             Log.i(TAG, "Server already running, ignoring duplicate start");
@@ -221,9 +329,8 @@ public class AirPlayService extends Service {
 
             updateNotification(serverName + " · ready");
         } catch (Exception e) {
-            Log.e(TAG, "Failed to start AirPlay server", e);
-            updateNotification("Failed to start, will retry on next launch");
-            stopSelf();
+            Log.e(TAG, "Failed to start AirPlay server (waiting for network)", e);
+            updateNotification(serverName + " · waiting for network");
         }
     }
 
@@ -231,9 +338,11 @@ public class AirPlayService extends Service {
      * The DLNA renderer fails soft: a broken UPnP stack must not take the AirPlay receiver
      * down with it, so any startup error is logged and playback stays AirPlay-only.
      */
-    private static void startDlna(String serverName, String deviceId) {
+    private void startDlna(String serverName, String deviceId) {
         try {
-            DlnaRenderer renderer = new DlnaRenderer(serverName, resolveDlnaUuid(deviceId));
+            DlnaRenderer renderer = new DlnaRenderer(
+                    resolveBaseName(this) + " " + getString(R.string.dlna_name_suffix),
+                    resolveDlnaUuid(deviceId));
             renderer.start();
             sDlnaRenderer = renderer;
             Log.i(TAG, "DLNA renderer started as '" + serverName + "'");
@@ -271,21 +380,27 @@ public class AirPlayService extends Service {
     private void acquireLocks() {
         WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
         if (wifi != null) {
-            // mDNS is multicast: without this lock the Wi-Fi stack drops the packets
-            multicastLock = wifi.createMulticastLock("airplay_mdns");
-            multicastLock.setReferenceCounted(false);
-            multicastLock.acquire();
+            if (multicastLock == null) {
+                // mDNS is multicast: without this lock the Wi-Fi stack drops the packets
+                multicastLock = wifi.createMulticastLock("airplay_mdns");
+                multicastLock.setReferenceCounted(false);
+            }
+            if (!multicastLock.isHeld()) multicastLock.acquire();
 
-            wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "airplay_wifi");
-            wifiLock.setReferenceCounted(false);
-            wifiLock.acquire();
+            if (wifiLock == null) {
+                wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "airplay_wifi");
+                wifiLock.setReferenceCounted(false);
+            }
+            if (!wifiLock.isHeld()) wifiLock.acquire();
         }
 
         PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (power != null) {
-            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "airplay:receiver");
-            wakeLock.setReferenceCounted(false);
-            wakeLock.acquire();
+            if (wakeLock == null) {
+                wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "airplay:receiver");
+                wakeLock.setReferenceCounted(false);
+            }
+            if (!wakeLock.isHeld()) wakeLock.acquire();
         }
         Log.i(TAG, "Locks acquired (multicast/wifi/wake)");
     }
@@ -311,6 +426,7 @@ public class AirPlayService extends Service {
 
     public void onDestroy() {
         super.onDestroy();
+        unregisterNetworkCallback();
         LIFECYCLE.submit(AirPlayService::stopServer);
         releaseLocks();
         Log.i(TAG, "AirPlay service destroyed");

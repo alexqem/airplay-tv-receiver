@@ -74,6 +74,10 @@ final class SsdpServer {
         Log.i(TAG, "SSDP stopped");
     }
 
+    /** Alive notifications repeat on this many receive-loop ticks (ticks are soTimeout ms apart). */
+    private static final int ALIVE_PERIOD_TICKS = 60; // 60 × 500 ms = 30 s
+    private int tickCounter;
+
     private void receiveLoop() {
         byte[] buffer = new byte[2048];
         while (running.get()) {
@@ -81,6 +85,14 @@ final class SsdpServer {
             try {
                 socket.receive(packet);
             } catch (SocketTimeoutException e) {
+                if (++tickCounter >= ALIVE_PERIOD_TICKS) {
+                    tickCounter = 0;
+                    try {
+                        announceAlive();
+                    } catch (IOException e2) {
+                        Log.w(TAG, "periodic alive failed", e2);
+                    }
+                }
                 continue;
             } catch (IOException e) {
                 if (running.get()) Log.w(TAG, "receive failed", e);
@@ -91,6 +103,8 @@ final class SsdpServer {
 
             String target = headerValue(message, "ST");
             if (target == null) continue;
+            Log.i(TAG, "M-SEARCH from " + packet.getAddress().getHostAddress()
+                    + ":" + packet.getPort() + " ST=" + target);
             int maxDelayMs = parseMx(message) * 100;
             for (String nt : SEARCH_TARGETS) {
                 String expanded = String.format(nt, uuid);
@@ -113,6 +127,8 @@ final class SsdpServer {
             try {
                 Thread.sleep(delay);
                 if (!running.get()) return;
+                Log.i(TAG, "SSDP reply -> " + query.getAddress().getHostAddress() + ":" + query.getPort()
+                        + " ST=" + target);
                 sendUnicast(query.getAddress(), query.getPort(), buildResponse(target));
             } catch (InterruptedException | IOException e) {
                 // socket closing or thread interrupted during shutdown

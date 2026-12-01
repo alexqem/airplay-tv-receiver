@@ -23,9 +23,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
-import java.net.Inet4Address;
-import java.net.NetworkInterface;
-import java.util.Collections;
+import com.github.serezhka.jap2lib.AirPlayBonjour;
 
 public class MainActivity extends AppCompatActivity implements SurfaceHolder.Callback {
 
@@ -104,6 +102,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 // Session torn down: back to the wallpaper and the controls
                 videoWidth = 0;
                 videoHeight = 0;
+                resetSurfaceSize();
                 background.setVisibility(View.VISIBLE);
                 mirrorFrame.setVisibility(View.GONE);
                 controls.removeCallbacks(hideControls);
@@ -142,14 +141,16 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     @Override
     protected void onStart() {
         super.onStart();
-        // The service is persistent (runs from first launch / boot); this only repairs a
-        // receiver that was stopped by hand or killed outside our control
-        if (!AirPlayService.userStopped && !AirPlayService.isRunning()) {
-            startServer();
+        if (!AirPlayService.userStopped) {
+            // Ensure the service is running and re-announce on the active LAN interface
+            AirPlayService.refresh(this);
+            markServerRunningUi();
         } else {
             serverRunning = AirPlayService.isRunning();
             btnToggle.setText(getString(serverRunning
                     ? R.string.btn_stop : R.string.btn_start));
+            statusText.setText(getString(serverRunning
+                    ? R.string.status_running : R.string.status_idle));
         }
     }
 
@@ -179,17 +180,20 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private String getLocalIpAddress() {
         try {
-            for (NetworkInterface intf : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                for (java.net.InetAddress addr : Collections.list(intf.getInetAddresses())) {
-                    if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
-                        return addr.getHostAddress();
-                    }
-                }
-            }
+            return AirPlayBonjour.primaryAddress().getHostAddress();
         } catch (Exception e) {
             Log.e(TAG, "Error getting IP", e);
         }
         return null;
+    }
+
+    private void resetSurfaceSize() {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+        if (params.width != 1 || params.height != 1) {
+            params.width = 1;
+            params.height = 1;
+            surfaceView.setLayoutParams(params);
+        }
     }
 
     /**
@@ -299,7 +303,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private void startServer() {
         AirPlayService.start(this);
+        markServerRunningUi();
+    }
 
+    private void markServerRunningUi() {
         serverRunning = true;
         btnToggle.setText(R.string.btn_stop);
         statusText.setText(R.string.status_running);
@@ -312,6 +319,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         serverRunning = false;
         videoWidth = 0;
         videoHeight = 0;
+        resetSurfaceSize();
         btnToggle.setText(R.string.btn_start);
         statusText.setText(R.string.status_idle);
         controls.setVisibility(View.VISIBLE);

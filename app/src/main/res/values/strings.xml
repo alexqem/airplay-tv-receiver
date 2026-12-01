@@ -4,6 +4,8 @@
 
     <!-- Appended to the device's own name to build what shows up in the iPhone mirroring list -->
     <string name="airplay_name_suffix">AirPlay</string>
+    <!-- Appended to the device name in DLNA cast lists, so Android players see it distinctly -->
+    <string name="dlna_name_suffix">DLNA</string>
     <!-- Used only when the device does not expose a name of its own -->
     <string name="airplay_fallback_name">Android TV</string>
 

@@ -132,13 +132,7 @@ public final class DlnaRenderer {
 
     private static String localIp() {
         try {
-            for (NetworkInterface intf : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                for (java.net.InetAddress addr : Collections.list(intf.getInetAddresses())) {
-                    if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
-                        return addr.getHostAddress();
-                    }
-                }
-            }
+            return com.github.serezhka.jap2lib.AirPlayBonjour.primaryAddress().getHostAddress();
         } catch (Exception ignored) {
         }
         return "0.0.0.0";

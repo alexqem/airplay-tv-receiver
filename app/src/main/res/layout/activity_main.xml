@@ -14,10 +14,15 @@
         android:src="#000000"
         android:contentDescription="@null" />
 
+    <!--
+      Starts at 1x1px while idle so the SurfaceView keeps a valid Surface for VideoHolder
+      without punching a full-screen hole behind the startup wallpaper; applyVideoAspectRatio()
+      expands it to the letterboxed video size once frames arrive.
+    -->
     <SurfaceView
         android:id="@+id/surface_view"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_width="1px"
+        android:layout_height="1px"
         android:layout_gravity="center" />
 
     <!--

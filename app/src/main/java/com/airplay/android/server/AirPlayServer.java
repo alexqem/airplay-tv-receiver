@@ -24,10 +24,25 @@ public class AirPlayServer {
     }
 
     public void start() throws Exception {
-        Log.i(TAG, "Starting AirPlay Bonjour...");
-        airPlayBonjour.start(airPlayPort, airTunesPort);
+        // Bind the RTSP port before advertising over mDNS so senders never hit ECONNREFUSED
+        // if they connect as soon as the Bonjour record lands.
         Log.i(TAG, "Starting RTSP control server on port " + airTunesPort + "...");
         controlServer.start();
+        try {
+            Log.i(TAG, "Starting AirPlay Bonjour...");
+            airPlayBonjour.start(airPlayPort, airTunesPort);
+        } catch (Exception e) {
+            controlServer.stop();
+            throw e;
+        }
+    }
+
+    public java.net.InetAddress getBoundAddress() {
+        return airPlayBonjour.getBoundAddress();
+    }
+
+    public void reannounce() {
+        airPlayBonjour.reannounce();
     }
 
     public void stop() {

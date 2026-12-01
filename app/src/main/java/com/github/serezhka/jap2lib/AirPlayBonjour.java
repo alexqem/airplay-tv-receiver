@@ -27,12 +27,17 @@ public class AirPlayBonjour {
     private final String deviceId;
 
     private JmDNS jmdns;
+    private InetAddress boundAddress;
     private ServiceInfo airPlayService;
     private ServiceInfo airTunesService;
 
     public AirPlayBonjour(String serverName, String deviceId) {
         this.serverName = serverName;
         this.deviceId = deviceId;
+    }
+
+    public InetAddress getBoundAddress() {
+        return boundAddress;
     }
 
     public void start(int airPlayPort, int airTunesPort) throws Exception {
@@ -42,6 +47,7 @@ public class AirPlayBonjour {
         long t0 = System.currentTimeMillis();
         InetAddress address = primaryAddress();
         jmdns = JmDNS.create(address, "airplay-" + deviceId);
+        boundAddress = address;
         log.info("mDNS bound to {}", address.getHostAddress());
         log.info("AirPlayPerf: JmDNS.create() took {}ms on {}",
                 System.currentTimeMillis() - t0, address.getHostAddress());
@@ -63,6 +69,28 @@ public class AirPlayBonjour {
                 System.currentTimeMillis() - t2, System.currentTimeMillis() - t0);
     }
 
+    /**
+     * Re-announces both AirPlay and RAOP services over mDNS so senders that missed the initial
+     * startup burst (or woke from sleep) discover the receiver immediately.
+     */
+    public void reannounce() {
+        if (jmdns == null || airPlayService == null || airTunesService == null) return;
+        try {
+            jmdns.unregisterAllServices();
+            airPlayService = ServiceInfo.create(serverName + AIRPLAY_SERVICE_TYPE,
+                    serverName, airPlayService.getPort(), 0, 0, airPlayMDNSProps());
+            jmdns.registerService(airPlayService);
+            String airTunesServerName = deviceId + "@" + serverName;
+            airTunesService = ServiceInfo.create(airTunesServerName + AIRTUNES_SERVICE_TYPE,
+                    airTunesServerName, airTunesService.getPort(), 0, 0, airTunesMDNSProps());
+            jmdns.registerService(airTunesService);
+            log.info("mDNS services re-announced on {}",
+                    boundAddress != null ? boundAddress.getHostAddress() : "unknown");
+        } catch (Exception e) {
+            log.warn("Failed to re-announce mDNS services", e);
+        }
+    }
+
     public void stop() {
         if (jmdns == null) return;
         try {
@@ -73,11 +101,37 @@ public class AirPlayBonjour {
             log.warn("Failed to shut mDNS down cleanly", e);
         } finally {
             jmdns = null;
+            boundAddress = null;
         }
     }
 
-    /** The address senders can actually reach us on: first non-loopback IPv4 of an up interface. */
-    private static InetAddress primaryAddress() throws Exception {
+    /**
+     * The LAN address senders can actually reach us on: prefers wired/Wi-Fi multicast-capable
+     * interfaces with a non-link-local IPv4 address, falling back to any usable IPv4 interface.
+     */
+    public static InetAddress primaryAddress() throws Exception {
+        InetAddress fallback = null;
+        for (NetworkInterface intf : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            if (!intf.isUp() || intf.isLoopback() || intf.isPointToPoint() || intf.isVirtual()) {
+                continue;
+            }
+            if (!intf.supportsMulticast()) continue;
+            String name = intf.getName();
+            if (name != null && (name.startsWith("p2p") || name.startsWith("tun")
+                    || name.startsWith("tap") || name.startsWith("rmnet")
+                    || name.startsWith("dummy"))) {
+                continue;
+            }
+            boolean preferred = name != null && (name.startsWith("eth")
+                    || name.startsWith("wlan") || name.startsWith("en"));
+            for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
+                if (!(addr instanceof Inet4Address) || addr.isLinkLocalAddress()) continue;
+                if (preferred) return addr;
+                if (fallback == null) fallback = addr;
+            }
+        }
+        if (fallback != null) return fallback;
+        // Last resort: any up non-loopback IPv4 interface
         for (NetworkInterface intf : Collections.list(NetworkInterface.getNetworkInterfaces())) {
             if (!intf.isUp() || intf.isLoopback()) continue;
             for (InetAddress addr : Collections.list(intf.getInetAddresses())) {

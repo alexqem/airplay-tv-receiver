@@ -113,7 +113,8 @@ final class DlnaXmls {
 
     static String deviceDescription(String friendlyName, String uuid, String urlBase) {
         return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-                + "<root xmlns=\"urn:schemas-upnp-org:device-1-0\">\n"
+                + "<root xmlns=\"urn:schemas-upnp-org:device-1-0\""
+                + " xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\">\n"
                 + "<specVersion><major>1</major><minor>0</minor></specVersion>\n"
                 + "<URLBase>" + urlBase + "</URLBase>\n"
                 + "<device>\n"
@@ -125,6 +126,7 @@ final class DlnaXmls {
                 + "<modelName>AirPlay Receiver</modelName>\n"
                 + "<modelNumber>1.2</modelNumber>\n"
                 + "<UDN>uuid:" + uuid + "</UDN>\n"
+                + "<dlna:X_DLNADOC>MR-1.0</dlna:X_DLNADOC>\n"
                 + "<serviceList>\n"
                 + service("AVTransport", "AVTransport")
                 + service("RenderingControl", "RenderingControl")
