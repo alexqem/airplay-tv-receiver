@@ -6,8 +6,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -153,6 +155,15 @@ public class AirPlayService extends Service {
     private WifiManager.WifiLock wifiLock;
     private PowerManager.WakeLock wakeLock;
     private ConnectivityManager.NetworkCallback networkCallback;
+    /** Fires when the set wakes from standby; see {@link #registerWakeReceiver()}. */
+    private final BroadcastReceiver wakeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                requestRefresh();
+            }
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -160,6 +171,7 @@ public class AirPlayService extends Service {
         sAppContext = getApplicationContext();
         createNotificationChannel();
         registerNetworkCallback();
+        registerWakeReceiver();
     }
 
     @Override
@@ -243,6 +255,7 @@ public class AirPlayService extends Service {
             startServer(serverName, deviceId);
             return;
         }
+        boolean afterStandby = current.sleptSinceAdvertisingStarted();
         try {
             InetAddress currentLan = AirPlayBonjour.primaryAddress();
             if (!Objects.equals(currentLan, current.getBoundAddress())) {
@@ -250,12 +263,27 @@ public class AirPlayService extends Service {
                         + " -> " + currentLan + "), restarting receiver");
                 stopServer();
                 startServer(serverName, deviceId);
+            } else if (afterStandby) {
+                Log.i(TAG, "The set was in standby since mDNS came up, bringing it up afresh");
+                try {
+                    current.restartAdvertising();
+                } catch (Exception e) {
+                    Log.w(TAG, "Could not bring mDNS up afresh, restarting the receiver", e);
+                    stopServer();
+                    startServer(serverName, deviceId);
+                }
             } else {
                 current.reannounce();
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to check LAN address on refresh, re-announcing anyway", e);
-            current.reannounce();
+            if (afterStandby) {
+                // No LAN address to bind a fresh advertiser to yet, most likely Wi-Fi still
+                // coming back. Standby stays pending, so the network callback settles it.
+                Log.w(TAG, "No LAN address after standby, waiting for the network", e);
+            } else {
+                Log.w(TAG, "Failed to check LAN address on refresh, re-announcing anyway", e);
+                current.reannounce();
+            }
         }
     }
 
@@ -293,7 +321,33 @@ public class AirPlayService extends Service {
         networkCallback = null;
     }
 
+    private void registerWakeReceiver() {
+        // Screen on is the set waking from standby, and the only moment the receiver hears of it
+        // by itself: Wi-Fi often stays on through standby, so the network stays silent, and a
+        // sender looking for the set should not have to wait for somebody to open this app.
+        try {
+            registerReceiver(wakeReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));
+        } catch (Exception e) {
+            Log.w(TAG, "Could not register for screen on", e);
+        }
+    }
+
+    private void unregisterWakeReceiver() {
+        try {
+            unregisterReceiver(wakeReceiver);
+        } catch (Exception ignored) {
+        }
+    }
+
     private void onNetworkChanged() {
+        requestRefresh();
+    }
+
+    /**
+     * Brings the receiver back in step with the set, off the main thread: starts it if it is down,
+     * otherwise has it re-checked against the network and the standby clocks.
+     */
+    private void requestRefresh() {
         if (userStopped) return;
         String serverName = resolveServiceName(this);
         String deviceId = resolveDeviceId(this);
@@ -427,6 +481,7 @@ public class AirPlayService extends Service {
     public void onDestroy() {
         super.onDestroy();
         unregisterNetworkCallback();
+        unregisterWakeReceiver();
         LIFECYCLE.submit(AirPlayService::stopServer);
         releaseLocks();
         Log.i(TAG, "AirPlay service destroyed");

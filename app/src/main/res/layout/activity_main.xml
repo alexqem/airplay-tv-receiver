@@ -15,14 +15,16 @@
         android:contentDescription="@null" />
 
     <!--
-      Starts at 1x1px while idle so the SurfaceView keeps a valid Surface for VideoHolder
-      without punching a full-screen hole behind the startup wallpaper; applyVideoAspectRatio()
-      expands it to the letterboxed video size once frames arrive.
+      The full window from the first frame. The wallpaper further down is drawn over it while
+      nothing is mirrored, so the surface never needs shrinking out of the way; and it must not
+      be, because VideoHolder starts the decoder on whatever surface exists the moment the screen
+      comes back, and a decoder configured on a surface a few pixels across is asking for trouble
+      from a TV's hardware codec. applyVideoAspectRatio() only ever narrows it to letterbox.
     -->
     <SurfaceView
         android:id="@+id/surface_view"
-        android:layout_width="1px"
-        android:layout_height="1px"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:layout_gravity="center" />
 
     <!--

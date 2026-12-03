@@ -31,8 +31,8 @@ android {
         applicationId "com.airplay.android"
         minSdk 26
         targetSdk 33
-        versionCode 4
-        versionName "1.2.2"
+        versionCode 5
+        versionName "1.2.3"
 
         // libVLC ships binaries for every ABI; the receivers this app targets are arm64 TVs,
         // so dropping the others keeps the APK at a fraction of the size

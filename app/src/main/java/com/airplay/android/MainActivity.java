@@ -100,15 +100,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         VideoHolder.setVideoSizeListener((width, height) -> runOnUiThread(() -> {
             if (width == 0 || height == 0) {
                 // Session torn down: back to the wallpaper and the controls
-                videoWidth = 0;
-                videoHeight = 0;
-                resetSurfaceSize();
-                background.setVisibility(View.VISIBLE);
-                mirrorFrame.setVisibility(View.GONE);
-                controls.removeCallbacks(hideControls);
-                controls.setVisibility(View.VISIBLE);
-                statusText.setText(serverRunning ? getString(R.string.status_running)
-                        : getString(R.string.status_idle));
+                showIdleUi();
                 return;
             }
             boolean firstFrame = videoWidth == 0;
@@ -187,13 +179,19 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         return null;
     }
 
-    private void resetSurfaceSize() {
-        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
-        if (params.width != 1 || params.height != 1) {
-            params.width = 1;
-            params.height = 1;
-            surfaceView.setLayoutParams(params);
-        }
+    /**
+     * Puts the screen back the way it is with nothing mirrored: wallpaper over the surface, no
+     * moulding, the overlay showing. Every route out of a mirroring session ends here.
+     */
+    private void showIdleUi() {
+        videoWidth = 0;
+        videoHeight = 0;
+        background.setVisibility(View.VISIBLE);
+        mirrorFrame.setVisibility(View.GONE);
+        controls.removeCallbacks(hideControls);
+        controls.setVisibility(View.VISIBLE);
+        statusText.setText(serverRunning ? getString(R.string.status_running)
+                : getString(R.string.status_idle));
     }
 
     /**
@@ -317,14 +315,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         AirPlayService.requestStop(this);
 
         serverRunning = false;
-        videoWidth = 0;
-        videoHeight = 0;
-        resetSurfaceSize();
+        showIdleUi();
         btnToggle.setText(R.string.btn_start);
-        statusText.setText(R.string.status_idle);
-        controls.setVisibility(View.VISIBLE);
-        background.setVisibility(View.VISIBLE);
-        mirrorFrame.setVisibility(View.GONE);
     }
 
     /** Overlay permission is what lets a cast or mirror open its screen from the background. */
@@ -349,6 +341,13 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     public void surfaceDestroyed(SurfaceHolder holder) {
         Log.i(TAG, "Surface destroyed");
         VideoHolder.release();
+        // Nothing can reach the screen any more, so put it back in its idle state right here.
+        // The release above forgets the session's geometry without a word, and a teardown that
+        // arrives later finds nothing left to clear and says nothing either. Without this the
+        // screen kept the last session's shape - wallpaper hidden, the surface left where the
+        // video was - and coming back to it from standby or the launcher showed an empty surface
+        // instead of the wallpaper, until the receiver was stopped and started by hand.
+        showIdleUi();
     }
 
     @Override
